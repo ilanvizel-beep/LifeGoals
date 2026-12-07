@@ -166,9 +166,26 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
 a.btn { text-decoration: none; color: var(--fg); }
 .reminder { display: flex; flex-direction: column; gap: 10px; align-items: center; border-top: 1px solid var(--line); padding-top: 18px; width: 100%; }
 .reminder p { font-size: 0.9rem; }
-.due { background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--radius); padding: 16px 18px; display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-.due > div { min-width: 0; }
 .stat .linkish { border: 0; background: none; padding: 0; color: var(--accent); font-size: 0.82rem; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.cycles-wrap { display: flex; flex-direction: column; gap: 12px; }
+.cycles-wrap h2 { font-size: 1.1rem; }
+.cycles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.cycle { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.cycle.is-due { border-color: var(--accent); background: var(--accent-soft); }
+.cycle .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.kv { display: flex; flex-direction: column; gap: 1px; }
+.kv .v2 { font-family: var(--font-display); font-size: 1.1rem; font-weight: 700; }
+.sm { font-size: 0.8rem; }
+.cycle-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent); font-size: 0.85rem; font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.options { display: flex; flex-direction: column; gap: 8px; }
+.option { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 12px 14px; text-align: left; display: flex; flex-direction: column; gap: 3px; width: 100%; }
+.option:hover { border-color: var(--accent); }
+.option[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.option .t { font-weight: 600; }
+.option .s { font-size: 0.82rem; color: var(--muted); }
+.basis { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; }
+input[type=date] { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 9px 12px; max-width: 220px; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 0.9rem; z-index: 30; }
 @media (prefers-reduced-motion: no-preference) { .card, .chip, .btn { transition: border-color .15s, background .15s; } }
 </style>
@@ -198,6 +215,13 @@ const SCALE = [
   { v: 2,  label: "Major improvement", c: "var(--s-p2)" },
 ];
 const scaleOf = v => SCALE.find(s => s.v === v);
+
+const CYCLES = {
+  yearly:    { label: "Yearly",    adj: "yearly",    months: 12, first: "last year",    blurb: "Look back over the whole year." },
+  quarterly: { label: "Quarterly", adj: "quarterly", months: 3,  first: "last quarter", blurb: "A regular look at the last three months." },
+  casual:    { label: "Casual",    adj: "casual",    months: 0,  first: null,           blurb: "No schedule. Check in whenever you like." },
+};
+const CYCLE_KEYS = ["yearly", "quarterly", "casual"];
 
 const LIBRARY = {
   health: { match: ["health", "fitness", "body", "wellbeing", "wellness"],
@@ -263,6 +287,7 @@ function normalize(d) {
   const s = { domains: Array.isArray(d?.domains) ? d.domains : [], sessions: Array.isArray(d?.sessions) ? d.sessions : [] };
   s.domains.forEach(x => { x.goals = Array.isArray(x.goals) ? x.goals : []; x.links = Array.isArray(x.links) ? x.links : []; });
   s.settings = d && d.settings && typeof d.settings === "object" ? d.settings : {};
+  s.sessions.forEach(x => { if (!CYCLES[x.cycle]) x.cycle = "casual"; });
   return s;
 }
 
@@ -327,10 +352,25 @@ function commit() { render(); persist(); }
 
 // ---------- helpers ----------
 const sessionsSorted = () => [...state.sessions].sort((a, b) => a.at.localeCompare(b.at));
-const lastSession = () => sessionsSorted().at(-1);
-function domainHistory(id) { return sessionsSorted().filter(s => s.entries && s.entries[id]).map(s => ({ at: s.at, ...s.entries[id] })); }
-const fmtDate = iso => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-const fmtShort = iso => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const lastSession = cycle => sessionsSorted().filter(s => !cycle || s.cycle === cycle).at(-1);
+function domainHistory(id, cycle) {
+  return sessionsSorted().filter(s => s.entries && s.entries[id] && (!cycle || s.cycle === cycle))
+    .map(s => ({ at: s.at, cycle: s.cycle, since: s.since, prevAt: s.prevAt, ...s.entries[id] }));
+}
+function nextDue(cycle) {
+  const c = CYCLES[cycle]; if (!c || !c.months) return null;
+  const last = lastSession(cycle);
+  return last ? addMonths(last.at, c.months) : null;
+}
+function baselineText(cycle, prevAt, since) {
+  if (prevAt) return "your last " + CYCLES[cycle].adj + " check-in (" + fmtDate(prevAt) + ")";
+  if (cycle === "casual") return since ? fmtDate(since) : "the point you have in mind";
+  return CYCLES[cycle].first;
+}
+const todayYmd = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const asDate = v => v instanceof Date ? v : new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + "T12:00:00" : v);
+const fmtDate = iso => asDate(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const fmtShort = iso => asDate(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 function ago(iso) {
   const d = Math.floor((Date.now() - new Date(iso)) / 86400000);
   return d <= 0 ? "today" : d === 1 ? "yesterday" : d < 30 ? d + " days ago" : fmtDate(iso);
@@ -364,7 +404,7 @@ function render() {
 function renderTop() {
   const a = $("topActions"); a.replaceChildren();
   if (view.name === "domain") a.append(h("button", { class: "btn", onclick: () => { view = { name: "dash" }; confirmDelete = null; render(); } }, "← All domains"));
-  if (state.domains.length) a.append(h("button", { class: "btn primary", id: "startCheckin", onclick: startCheckin }, "Start check-in"));
+  if (state.domains.length) a.append(h("button", { class: "btn primary", id: "startCheckin", onclick: () => startCheckin() }, "Start check-in"));
 }
 
 function renderDash() {
@@ -396,22 +436,23 @@ function renderDash() {
   const doneGoals = state.domains.reduce((n, d) => n + d.goals.filter(g => g.done).length, 0);
   let improving = 0, declining = 0;
   if (last) for (const k in last.entries) { const c = last.entries[k].change; if (c > 0) improving++; if (c < 0) declining++; }
-  const dueB = dueBanner(); if (dueB) out.push(dueB);
   out.push(h("section", { class: "strip" },
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Last check-in"), h("span", { class: "v" }, last ? ago(last.at) : "None yet"), h("span", { class: "muted", style: "font-size:.82rem" }, state.sessions.length + " check-in" + (state.sessions.length === 1 ? "" : "s") + " in total")),
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Since last time"), h("span", { class: "v" }, last ? improving + " up · " + declining + " down" : "–"), h("span", { class: "muted", style: "font-size:.82rem" }, "domains improving vs declining")),
+    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Last check-in"), h("span", { class: "v" }, last ? ago(last.at) : "None yet"), h("span", { class: "muted", style: "font-size:.82rem" }, last ? CYCLES[last.cycle].label + " · " + state.sessions.length + " in total" : "Start with any cycle")),
+    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Since last time"), h("span", { class: "v" }, last ? improving + " up · " + declining + " down" : "–"), h("span", { class: "muted", style: "font-size:.82rem" }, last ? "in your last " + CYCLES[last.cycle].adj + " check-in" : "domains improving vs declining")),
     h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Goals going forward"), h("span", { class: "v mono" }, String(openGoals)), h("span", { class: "muted", style: "font-size:.82rem" }, doneGoals + " completed so far")),
-    nextStat(),
   ));
+  out.push(renderCycles());
 
   const grid = h("section", { class: "grid", "aria-label": "Life domains" });
   for (const d of state.domains) {
-    const hist = domainHistory(d.id); const latest = hist.at(-1);
+    const latest = domainHistory(d.id).at(-1);
+    const hist = latest ? domainHistory(d.id, latest.cycle) : [];
     const open = d.goals.filter(g => !g.done).length;
     grid.append(h("button", { class: "card", onclick: () => { view = { name: "domain", id: d.id }; window.scrollTo(0, 0); render(); } },
       h("div", { class: "head" }, h("h3", null, d.name), sparkline(hist)),
       h("div", { class: "rows" },
-        h("div", { class: "row" }, h("span", { class: "muted" }, "Overall change"), pill(latest?.change))),
+        h("div", { class: "row" }, h("span", { class: "muted" }, "Overall change"), pill(latest?.change)),
+        latest ? h("span", { class: "muted", style: "font-size:.78rem" }, CYCLES[latest.cycle].label + " check-in · " + fmtShort(latest.at)) : null),
       h("div", { class: "foot" }, h("span", null, open + " goal" + (open === 1 ? "" : "s") + " going forward"), h("span", null, "Open →"))
     ));
   }
@@ -473,7 +514,9 @@ function historyChart(hist) {
 }
 
 function renderDetail(d) {
-  const hist = domainHistory(d.id);
+  const all = domainHistory(d.id);
+  const cyc = view.cycle || all.at(-1)?.cycle || "quarterly";
+  const hist = domainHistory(d.id, cyc);
   const lib = libraryFor(d.name);
   const wrap = h("div", { style: "display:flex;flex-direction:column;gap:18px" });
 
@@ -508,14 +551,23 @@ function renderDetail(d) {
   // latest + chart
   const latest = hist.at(-1);
   const prev = hist.at(-2);
+  const cy = CYCLES[cyc];
+  const tabs = h("div", { class: "chips", role: "group", "aria-label": "Check-in cycle" }, CYCLE_KEYS.map(k => {
+    const n = domainHistory(d.id, k).length;
+    return h("button", { class: "chip" + (k === cyc ? " on" : ""), "aria-pressed": k === cyc ? "true" : "false", onclick: () => { view = { name: "domain", id: d.id, cycle: k }; render(); } }, CYCLES[k].label + (n ? " (" + n + ")" : ""));
+  }));
   const hp = h("section", { class: "panel" },
-    h("div", { class: "titlebar" }, h("h3", null, "Since last session"), h("span", { class: "muted", style: "font-size:.82rem" }, latest ? "Check-in " + fmtDate(latest.at) + (prev ? " · previous " + fmtDate(prev.at) : "") : "")),
-    h("div", { class: "rows" },
-      h("div", { class: "row" }, h("span", null, "Overall change since last session"), pill(latest?.change))));
+    h("div", { class: "titlebar" }, h("h3", null, cy.label + " check-ins"), h("span", { class: "muted", style: "font-size:.82rem" }, latest ? "Latest " + fmtDate(latest.at) + (prev ? " · previous " + fmtDate(prev.at) : "") : "")),
+    tabs);
   if (hist.length) {
-    hp.append(h("div", { class: "legend" }, h("span", null, h("i", { style: "background:var(--accent)" }), "Overall change"), h("span", null, "+2 major improvement · 0 steady · −2 major decline")), historyChart(hist));
+    const basePrev = latest.prevAt === undefined ? prev?.at : latest.prevAt;
+    app(hp,
+      h("div", { class: "rows" }, h("div", { class: "row" }, h("span", null, "Overall change since " + baselineText(cyc, basePrev, latest.since)), pill(latest.change))),
+      h("div", { class: "legend" }, h("span", null, h("i", { style: "background:var(--accent)" }), "Overall change"), h("span", null, "+2 major improvement · 0 steady · −2 major decline")),
+      historyChart(hist));
   } else {
-    hp.append(h("p", { class: "muted" }, "No check-ins for " + d.name + " yet. Start a check-in to record how things are going."));
+    app(hp, h("p", { class: "muted" }, "No " + cy.adj + " check-ins for " + d.name + " yet."),
+      h("div", null, h("button", { class: "btn", onclick: () => startCheckin(cyc) }, "Start " + cy.adj + " check-in")));
   }
   left.append(hp);
 
@@ -534,9 +586,9 @@ function renderDetail(d) {
     h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addGoal }, "Add"))));
 
   // notes
-  const notes = hist.filter(x => x.note).reverse();
+  const notes = all.filter(x => x.note).reverse();
   if (notes.length) left.append(h("section", { class: "panel" }, h("h3", null, "Check-in notes"),
-    h("div", { class: "notes" }, notes.slice(0, 10).map(n => h("div", { class: "note" }, h("div", { class: "d" }, fmtDate(n.at)), h("p", null, n.note))))));
+    h("div", { class: "notes" }, notes.slice(0, 10).map(n => h("div", { class: "note" }, h("div", { class: "d" }, CYCLES[n.cycle].label + " · " + fmtDate(n.at)), h("p", null, n.note))))));
 
   // resources
   const have = new Set(d.goals.map(g => g.text.toLowerCase()));
@@ -567,23 +619,58 @@ function renderDetail(d) {
 }
 
 // ---------- check-in ----------
-function startCheckin() {
+function startCheckin(cycle) {
   if (!state.domains.length) return;
   const entries = {};
   state.domains.forEach(d => entries[d.id] = { change: null, note: "" });
-  checkin = { step: 0, entries, goalsToggle: {} };
+  checkin = { cycle: CYCLES[cycle] ? cycle : null, chosen: false, step: 0, entries, goalsToggle: {}, since: "" };
   render();
+}
+function cycleLine(key) {
+  const last = lastSession(key), due = nextDue(key);
+  if (!last) return "No check-in yet";
+  return "Last: " + fmtDate(last.at) + (due ? " · Next due: " + fmtDate(due) : "");
+}
+function renderChooser(host) {
+  const key = checkin.cycle;
+  const sheet = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "Choose check-in" });
+  const opts = h("div", { class: "options", role: "group", "aria-label": "Check-in cycle" }, CYCLE_KEYS.map(k =>
+    h("button", { class: "option", "aria-pressed": k === key ? "true" : "false", onclick: () => { checkin.cycle = k; renderSheet(); } },
+      h("span", { class: "t" }, CYCLES[k].label), h("span", { class: "s" }, CYCLES[k].blurb), h("span", { class: "s" }, cycleLine(k)))));
+  let basis = null;
+  if (key) {
+    const prev = lastSession(key);
+    if (prev) {
+      basis = h("div", { class: "basis" }, h("span", null, "You'll rate each area against your last " + CYCLES[key].adj + " check-in on ", h("strong", null, fmtDate(prev.at)), "."));
+    } else if (key === "casual") {
+      const inp = h("input", { type: "date", id: "since", max: todayYmd(), value: checkin.since });
+      inp.addEventListener("change", () => { checkin.since = inp.value; });
+      basis = h("div", { class: "basis" }, h("span", null, "This is your first casual check-in. You can compare with any point in time you like."),
+        h("label", { for: "since", class: "muted", style: "font-size:.82rem" }, "Compare with (optional)"), inp);
+    } else {
+      basis = h("div", { class: "basis" }, h("span", null, "This is your first " + CYCLES[key].adj + " check-in. You'll rate each area against ", h("strong", null, CYCLES[key].first), "."));
+    }
+  }
+  app(sheet,
+    h("div", null, h("span", { class: "eyebrow" }, "New check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, "Which check-in is this?")),
+    opts, basis,
+    h("div", { class: "nav" },
+      h("button", { class: "btn ghost", onclick: () => { checkin = null; render(); } }, "Cancel"),
+      h("button", { class: "btn primary", id: "chooseGo", disabled: !key, onclick: () => { checkin.chosen = true; checkin.step = 0; renderSheet(); } }, "Continue")));
+  host.replaceChildren(h("div", { class: "sheet-bg", onclick: ev => { if (ev.target === ev.currentTarget) { checkin = null; render(); } } }, sheet));
 }
 function renderSheet() {
   const host = $("sheetHost");
   if (!checkin) { host.replaceChildren(); document.body.style.overflow = ""; return; }
   document.body.style.overflow = "hidden";
   if (checkin.done) { renderResult(host); return; }
+  if (!checkin.chosen) { renderChooser(host); return; }
   const doms = state.domains.filter(d => checkin.entries[d.id]);
   const total = doms.length + 1; const step = Math.min(checkin.step, doms.length);
   const sheet = h("div", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-label": "Check-in" });
   app(sheet, h("div", { class: "progress" }, Array.from({ length: total }, (_, i) => h("i", { class: i <= step ? "on" : "" }))));
-  const prevAt = lastSession()?.at;
+  const prevC = lastSession(checkin.cycle);
+  const base = baselineText(checkin.cycle, prevC?.at, checkin.since);
 
   if (step < doms.length) {
     const d = doms[step]; const e = checkin.entries[d.id];
@@ -596,8 +683,8 @@ function renderSheet() {
     note.value = e.note; note.addEventListener("input", () => e.note = note.value);
     const openGoals = d.goals.filter(g => !g.done);
     app(sheet, 
-      h("div", null, h("span", { class: "eyebrow" }, "Domain " + (step + 1) + " of " + doms.length + (prevAt ? " · since " + fmtDate(prevAt) : " · first check-in")), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, d.name)),
-      scaleQ("change", "Overall change since last session"),
+      h("div", null, h("span", { class: "eyebrow" }, "Domain " + (step + 1) + " of " + doms.length + " · " + CYCLES[checkin.cycle].label + " check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, d.name)),
+      scaleQ("change", "Overall change since " + base),
       openGoals.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
         h("ul", { class: "goals" }, openGoals.map(g => h("li", { class: "goal" + (checkin.goalsToggle[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
           h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), h("span", null, g.text))))) : null,
@@ -605,12 +692,12 @@ function renderSheet() {
       h("div", { class: "nav" },
         h("div", { style: "display:flex;gap:8px" },
           h("button", { class: "btn ghost", onclick: () => { checkin = null; render(); } }, "Cancel"),
-          step > 0 ? h("button", { class: "btn", onclick: () => { checkin.step--; renderSheet(); } }, "Back") : null),
+          h("button", { class: "btn", onclick: () => { if (checkin.step > 0) checkin.step--; else checkin.chosen = false; renderSheet(); } }, "Back")),
         h("button", { class: "btn primary", onclick: () => { checkin.step++; renderSheet(); host.querySelector(".sheet-bg").scrollTop = 0; } }, step === doms.length - 1 ? "Review" : "Next: " + doms[step + 1].name)));
   } else {
     const rated = doms.filter(d => checkin.entries[d.id].change !== null || checkin.entries[d.id].note.trim());
     const completing = Object.values(checkin.goalsToggle).filter(Boolean).length;
-    app(sheet, h("div", null, h("span", { class: "eyebrow" }, "Review"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, "Your check-in")),
+    app(sheet, h("div", null, h("span", { class: "eyebrow" }, "Review · " + CYCLES[checkin.cycle].label + " check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, "Your check-in")),
       h("div", null,
         h("div", { class: "summary-row muted", style: "font-size:.75rem;text-transform:uppercase;letter-spacing:.06em" }, h("span", null, "Domain"), h("span", null, "Change")),
         doms.map(d => { const e = checkin.entries[d.id]; return h("div", { class: "summary-row" }, h("span", { style: "font-weight:600;min-width:0" }, d.name), pill(e.change)); })),
@@ -656,43 +743,36 @@ function checkinMessage(entries, completedGoals) {
   if (completedGoals) extra.push("You completed " + completedGoals + " goal" + (completedGoals === 1 ? "" : "s") + " this time.");
   return { tone, title, body, extra, counts: ch.length ? [up.length + " improving", steady.length + " steady", down.length + " declining"] : [] };
 }
-// ---------- reminders ----------
-const INTERVALS = [[1, "In a month"], [3, "In 3 months"], [6, "In 6 months"], [12, "In a year"], [0, "No reminder"]];
-const settings = () => (state.settings ||= {});
+// ---------- calendar and cycles ----------
 function addMonths(from, m) {
   const d = new Date(from); const day = d.getDate();
   d.setMonth(d.getMonth() + m); if (d.getDate() !== day) d.setDate(0);
   d.setHours(9, 0, 0, 0); return d;
 }
-function setReminder(m) {
-  const s = settings(); s.interval = m;
-  s.nextDue = m ? addMonths(lastSession()?.at || Date.now(), m).toISOString() : null;
-  commit();
-}
 const ymd = d => d.getFullYear() + String(d.getMonth() + 1).padStart(2, "0") + String(d.getDate()).padStart(2, "0");
-const CAL_TITLE = "LifeGoals check-in";
-const CAL_TEXT = "Time for your LifeGoals check-in. Open the app and reflect on each area of your life.";
-function gcalUrl(due) {
+const calTitle = cycle => "LifeGoals " + CYCLES[cycle].adj + " check-in";
+const calText = cycle => "Time for your LifeGoals " + CYCLES[cycle].adj + " check-in. Open the app and reflect on each area of your life.";
+function gcalUrl(cycle, due) {
   const s = new Date(due), e = new Date(s); e.setDate(e.getDate() + 1);
-  return "https://calendar.google.com/calendar/render?action=TEMPLATE&text=" + encodeURIComponent(CAL_TITLE) + "&dates=" + ymd(s) + "/" + ymd(e) + "&details=" + encodeURIComponent(CAL_TEXT);
+  return "https://calendar.google.com/calendar/render?action=TEMPLATE&text=" + encodeURIComponent(calTitle(cycle)) + "&dates=" + ymd(s) + "/" + ymd(e) + "&details=" + encodeURIComponent(calText(cycle));
 }
-function downloadIcs(due) {
+function downloadIcs(cycle, due) {
   const s = new Date(due), e = new Date(s); e.setDate(e.getDate() + 1);
   const now = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
   const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LifeGoals Dashboard//EN", "BEGIN:VEVENT",
     "UID:" + uid() + "@lifegoals", "DTSTAMP:" + now, "DTSTART;VALUE=DATE:" + ymd(s), "DTEND;VALUE=DATE:" + ymd(e),
-    "SUMMARY:" + CAL_TITLE, "DESCRIPTION:" + CAL_TEXT,
-    "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + CAL_TITLE, "TRIGGER:PT9H", "END:VALARM",
+    "SUMMARY:" + calTitle(cycle), "DESCRIPTION:" + calText(cycle),
+    "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:" + calTitle(cycle), "TRIGGER:PT9H", "END:VALARM",
     "END:VEVENT", "END:VCALENDAR"].join("\r\n");
   const url = URL.createObjectURL(new Blob([ics], { type: "text/calendar" }));
-  const a = h("a", { href: url, download: "lifegoals-checkin.ics" }); document.body.append(a); a.click(); a.remove();
+  const a = h("a", { href: url, download: "lifegoals-" + cycle + "-checkin.ics" }); document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
   toast("Calendar file saved. Open it to add the reminder");
 }
-function calendarButtons(due) {
+function calendarButtons(cycle, due) {
   return h("div", { class: "btns" },
-    h("a", { class: "btn", href: gcalUrl(due), target: "_blank", rel: "noopener noreferrer" }, "Add to Google Calendar"),
-    window.claude ? null : h("button", { class: "btn", onclick: () => downloadIcs(due) }, "Other calendar app"));
+    h("a", { class: "btn", href: gcalUrl(cycle, due), target: "_blank", rel: "noopener noreferrer" }, "Add to Google Calendar"),
+    window.claude ? null : h("button", { class: "btn", onclick: () => downloadIcs(cycle, due) }, "Other calendar app"));
 }
 function relDays(days) {
   if (days <= 1) return "1 day";
@@ -700,52 +780,42 @@ function relDays(days) {
   if (days < 60) return Math.round(days / 7) + " weeks";
   return Math.round(days / 30.4) + " months";
 }
-function reminderPicker() {
-  const s = settings(); const chosen = checkin.reminderChosen;
-  const box = h("div", { class: "reminder" },
-    h("span", { style: "font-weight:600" }, "When would you like your next check-in?"),
-    h("div", { class: "chips", style: "justify-content:center" }, INTERVALS.map(([m, l]) => {
-      const on = chosen && s.interval === m;
-      return h("button", { class: "chip" + (on ? " on" : ""), "aria-pressed": on ? "true" : "false", onclick: () => { checkin.reminderChosen = true; setReminder(m); } }, l);
-    })));
-  if (chosen && s.nextDue) {
-    box.append(h("p", null, "Next check-in: ", h("strong", null, fmtDate(s.nextDue)), "."),
-      h("p", { class: "muted" }, "For a notification on the day, add it to your calendar:"),
-      calendarButtons(s.nextDue));
-  } else if (chosen) {
-    box.append(h("p", { class: "muted" }, "No reminder set. You can set one any time from the dashboard."));
+function scheduleBox(cycle, at) {
+  const c = CYCLES[cycle];
+  const box = h("div", { class: "reminder" });
+  if (!c.months) {
+    app(box, h("span", { style: "font-weight:600" }, "No schedule for casual check-ins"),
+      h("p", { class: "muted" }, "Come back whenever you like. Your next casual check-in will be compared with this one."));
+    return box;
   }
+  const due = addMonths(at, c.months);
+  app(box, h("span", { style: "font-weight:600" }, "Your next " + c.adj + " check-in"),
+    h("p", null, "Due ", h("strong", null, fmtDate(due)), "."),
+    h("p", { class: "muted" }, "For a notification on the day, add it to your calendar:"),
+    calendarButtons(cycle, due));
   return box;
 }
-function nextStat() {
-  const s = settings(); const box = h("div", { class: "stat" });
-  const draw = editing => {
-    box.replaceChildren(h("span", { class: "eyebrow" }, "Next check-in"));
-    if (editing) {
-      box.append(h("div", { class: "chips", style: "margin-top:4px" }, INTERVALS.map(([m, l]) =>
-        h("button", { class: "chip" + (s.interval === m && (m || !s.nextDue) ? " on" : ""), onclick: () => setReminder(m) }, m ? l.replace("In ", "") : "None"))),
-        h("span", { class: "muted", style: "font-size:.78rem" }, "Counted from your last check-in"));
-      return;
-    }
-    if (s.nextDue) {
-      const days = Math.ceil((new Date(s.nextDue) - Date.now()) / 86400000);
-      box.append(h("span", { class: "v" }, days <= 0 ? "Due now" : fmtDate(s.nextDue)),
-        h("span", { class: "muted", style: "font-size:.82rem" }, days > 0 ? "In " + relDays(days) : "Set for " + fmtDate(s.nextDue)));
-    } else {
-      box.append(h("span", { class: "v" }, "Not set"), h("span", { class: "muted", style: "font-size:.82rem" }, "Choose when you'd like a reminder"));
-    }
-    box.append(h("div", { style: "display:flex;gap:14px;flex-wrap:wrap" },
-      h("button", { class: "linkish", onclick: () => draw(true) }, s.nextDue ? "Change" : "Set a reminder"),
-      s.nextDue ? h("a", { href: gcalUrl(s.nextDue), target: "_blank", rel: "noopener noreferrer", style: "font-size:.82rem" }, "Add to calendar") : null));
-  };
-  draw(false); return box;
-}
-function dueBanner() {
-  const s = settings();
-  if (!s.nextDue || new Date(s.nextDue) > Date.now()) return null;
-  return h("section", { class: "due" },
-    h("div", null, h("h3", null, "It's time for your check-in"), h("p", { class: "muted", style: "font-size:.9rem" }, "You asked to be reminded on " + fmtDate(s.nextDue) + ".")),
-    h("button", { class: "btn primary", onclick: startCheckin }, "Start check-in"));
+function renderCycles() {
+  const grid = h("div", { class: "cycles" });
+  for (const key of CYCLE_KEYS) {
+    const c = CYCLES[key]; const last = lastSession(key); const due = nextDue(key);
+    const days = due ? Math.ceil((due - Date.now()) / 86400000) : null;
+    const isDue = !!due && days <= 0;
+    let nextTxt, nextSub;
+    if (!c.months) { nextTxt = "Whenever you like"; nextSub = "No schedule"; }
+    else if (!due) { nextTxt = "After your first check-in"; nextSub = "Not scheduled yet"; }
+    else if (isDue) { nextTxt = "Due now"; nextSub = "Was due " + fmtDate(due); }
+    else { nextTxt = fmtDate(due); nextSub = "In " + relDays(days); }
+    grid.append(h("div", { class: "cycle" + (isDue ? " is-due" : "") },
+      h("div", { class: "head" }, h("h3", null, c.label), isDue ? h("span", { class: "pill" }, "Due") : null),
+      h("p", { class: "muted", style: "font-size:.85rem" }, c.blurb),
+      h("div", { class: "kv" }, h("span", { class: "eyebrow" }, "Last check-in"), h("span", { class: "v2" }, last ? fmtDate(last.at) : "Not yet"), last ? h("span", { class: "muted sm" }, Math.floor((Date.now() - new Date(last.at)) / 86400000) <= 0 ? "today" : relDays(Math.floor((Date.now() - new Date(last.at)) / 86400000)) + " ago") : null),
+      h("div", { class: "kv" }, h("span", { class: "eyebrow" }, "Next due"), h("span", { class: "v2" }, nextTxt), h("span", { class: "muted sm" }, nextSub)),
+      h("div", { class: "cycle-actions" },
+        h("button", { class: "btn" + (isDue ? " primary" : ""), onclick: () => startCheckin(key) }, "Start " + c.adj + " check-in"),
+        due ? h("a", { class: "linkish", href: gcalUrl(key, due), target: "_blank", rel: "noopener noreferrer" }, "Add to calendar") : null)));
+  }
+  return h("section", { class: "cycles-wrap", "aria-label": "Check-in cycles" }, h("h2", null, "Check-in cycles"), grid);
 }
 function renderResult(host) {
   const r = checkin.result;
@@ -754,12 +824,12 @@ function renderResult(host) {
   const close = () => { checkin = null; render(); };
   const sheet = h("div", { class: "sheet result", role: "dialog", "aria-modal": "true", "aria-label": r.title },
     h("div", { class: "badge", style: "--c:" + col, "aria-hidden": "true" }, glyph),
-    h("span", { class: "eyebrow" }, "Check-in saved"),
+    h("span", { class: "eyebrow" }, CYCLES[checkin.cycle].label + " check-in saved"),
     h("h2", null, r.title),
     h("p", { class: "lead" }, r.body),
     r.extra.map(t => h("p", { class: "muted" }, t)),
     r.counts.length ? h("div", { class: "chips", style: "justify-content:center" }, r.counts.map(c => h("span", { class: "pill" }, c))) : null,
-    reminderPicker(),
+    scheduleBox(checkin.cycle, checkin.at),
     h("button", { class: "btn primary", id: "resultDone", onclick: close }, "Done"));
   host.replaceChildren(h("div", { class: "sheet-bg", onclick: ev => { if (ev.target === ev.currentTarget) close(); } }, sheet));
   setTimeout(() => document.getElementById("resultDone")?.focus(), 0);
@@ -770,10 +840,13 @@ function saveCheckin() {
     if (e.change === null && !e.note.trim()) continue;
     entries[id] = { change: e.change, note: e.note.trim() };
   }
-  state.sessions.push({ id: uid(), at: now, entries });
+  const cycle = checkin.cycle;
+  const prev = lastSession(cycle);
+  const since = cycle === "casual" && !prev && checkin.since && checkin.since <= todayYmd() ? checkin.since : null;
+  state.sessions.push({ id: uid(), at: now, cycle, since, prevAt: prev ? prev.at : null, entries });
   const completed = Object.values(checkin.goalsToggle).filter(Boolean).length;
   state.domains.forEach(d => d.goals.forEach(g => { if (checkin.goalsToggle[g.id]) { g.done = true; g.doneAt = now; } }));
-  checkin = { done: true, result: checkinMessage(entries, completed) };
+  checkin = { done: true, cycle, at: now, result: checkinMessage(entries, completed) };
   commit();
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && checkin) { checkin = null; render(); } });
