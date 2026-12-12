@@ -186,6 +186,15 @@ a.btn { text-decoration: none; color: var(--fg); }
 .option .s { font-size: 0.82rem; color: var(--muted); }
 .basis { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 0.9rem; }
 input[type=date] { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 9px 12px; max-width: 220px; }
+.tf { color: var(--muted); font-size: 0.8rem; margin-left: 6px; white-space: nowrap; }
+.tfbtn { background: none; border: 1px dashed var(--line); border-radius: 999px; padding: 1px 8px; font-size: 0.75rem; color: var(--muted); margin-left: 6px; cursor: pointer; }
+.span-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 0.85rem; color: var(--muted); }
+.span-row input[type=number], .span-row select { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 10px; padding: 7px 10px; }
+.span-row input[type=number] { width: 78px; }
+.add-goal { display: flex; flex-direction: column; gap: 8px; }
+.journal { display: flex; flex-direction: column; gap: 16px; }
+.entry { border-left: 3px solid var(--line); padding-left: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 0.92rem; }
+.entry .d { font-size: 0.78rem; color: var(--muted); }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(20px + env(safe-area-inset-bottom, 0px)); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 0.9rem; z-index: 30; }
 @media (prefers-reduced-motion: no-preference) { .card, .chip, .btn { transition: border-color .15s, background .15s; } }
 </style>
@@ -219,7 +228,7 @@ const scaleOf = v => SCALE.find(s => s.v === v);
 const CYCLES = {
   yearly:    { label: "Yearly",    adj: "yearly",    months: 12, first: "last year",    blurb: "Look back over the whole year." },
   quarterly: { label: "Quarterly", adj: "quarterly", months: 3,  first: "last quarter", blurb: "A regular look at the last three months." },
-  casual:    { label: "Casual",    adj: "casual",    months: 0,  first: null,           blurb: "No schedule. Check in whenever you like." },
+  casual:    { label: "Casual",    adj: "casual",    months: 0,  first: null,           blurb: "Note what has gone well and what has been hard. No schedule." },
 };
 const CYCLE_KEYS = ["yearly", "quarterly", "casual"];
 
@@ -283,9 +292,34 @@ function h(tag, attrs, ...kids) {
 const app = (el, ...kids) => el.append(...kids.flat().filter(k => k != null && k !== false));
 const svg = (tag, attrs) => { const el = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) el.setAttribute(k, attrs[k]); return el; };
 
+const SPAN_UNITS = ["days", "weeks", "months", "years"];
+function spanLabel(sp) {
+  if (!sp || !(sp.n >= 1) || !SPAN_UNITS.includes(sp.unit)) return "";
+  return "about " + sp.n + " " + (sp.n === 1 ? sp.unit.slice(0, -1) : sp.unit);
+}
+function cleanSpan(sp) {
+  const n = Math.floor(Number(sp && sp.n));
+  return n >= 1 && SPAN_UNITS.includes(sp.unit) ? { n: Math.min(n, 999), unit: sp.unit } : null;
+}
+// number + unit fields; get() returns a valid span or null
+function spanFields(init, onChange, idp) {
+  const n = h("input", { type: "number", min: "1", max: "999", inputmode: "numeric", placeholder: "e.g. 3", id: idp + "-n", "aria-label": "Timeframe amount" });
+  const u = h("select", { id: idp + "-u", "aria-label": "Timeframe unit" }, SPAN_UNITS.map(x => h("option", { value: x }, x)));
+  n.value = init ? init.n : ""; u.value = init ? init.unit : "months";
+  const get = () => cleanSpan({ n: n.value, unit: u.value });
+  const fire = () => { if (onChange) onChange(get()); };
+  n.addEventListener("input", fire); u.addEventListener("change", fire);
+  return { n, u, get };
+}
+function goalLabel(g, extra) {
+  const t = spanLabel(g.span);
+  return h("span", null, g.text, t ? h("span", { class: "tf" }, "· " + t) : null, extra);
+}
+let editSpanId = null;
+
 function normalize(d) {
   const s = { domains: Array.isArray(d?.domains) ? d.domains : [], sessions: Array.isArray(d?.sessions) ? d.sessions : [] };
-  s.domains.forEach(x => { x.goals = Array.isArray(x.goals) ? x.goals : []; x.links = Array.isArray(x.links) ? x.links : []; });
+  s.domains.forEach(x => { x.goals = Array.isArray(x.goals) ? x.goals : []; x.links = Array.isArray(x.links) ? x.links : []; x.goals.forEach(g => { const sp = cleanSpan(g.span); if (sp) g.span = sp; else delete g.span; }); });
   s.settings = d && d.settings && typeof d.settings === "object" ? d.settings : {};
   s.sessions.forEach(x => { if (!CYCLES[x.cycle]) x.cycle = "casual"; });
   return s;
@@ -364,8 +398,12 @@ function nextDue(cycle) {
 }
 function baselineText(cycle, prevAt, since) {
   if (prevAt) return "your last " + CYCLES[cycle].adj + " check-in (" + fmtDate(prevAt) + ")";
-  if (cycle === "casual") return since ? fmtDate(since) : "the point you have in mind";
   return CYCLES[cycle].first;
+}
+function casualWhen(prevAt, since) {
+  if (since) return "since " + fmtDate(since);
+  if (prevAt) return "since your last casual check-in (" + fmtDate(prevAt) + ")";
+  return "lately";
 }
 const todayYmd = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
 const asDate = v => v instanceof Date ? v : new Date(/^\d{4}-\d{2}-\d{2}$/.test(v) ? v + "T12:00:00" : v);
@@ -434,19 +472,21 @@ function renderDash() {
   const last = lastSession();
   const openGoals = state.domains.reduce((n, d) => n + d.goals.filter(g => !g.done).length, 0);
   const doneGoals = state.domains.reduce((n, d) => n + d.goals.filter(g => g.done).length, 0);
+  const lastRated = sessionsSorted().filter(x => x.cycle !== "casual" && Object.values(x.entries || {}).some(e => typeof e.change === "number")).at(-1);
   let improving = 0, declining = 0;
-  if (last) for (const k in last.entries) { const c = last.entries[k].change; if (c > 0) improving++; if (c < 0) declining++; }
+  if (lastRated) for (const k in lastRated.entries) { const c = lastRated.entries[k].change; if (c > 0) improving++; if (c < 0) declining++; }
   out.push(h("section", { class: "strip" },
     h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Last check-in"), h("span", { class: "v" }, last ? ago(last.at) : "None yet"), h("span", { class: "muted", style: "font-size:.82rem" }, last ? CYCLES[last.cycle].label + " · " + state.sessions.length + " in total" : "Start with any cycle")),
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Since last time"), h("span", { class: "v" }, last ? improving + " up · " + declining + " down" : "–"), h("span", { class: "muted", style: "font-size:.82rem" }, last ? "in your last " + CYCLES[last.cycle].adj + " check-in" : "domains improving vs declining")),
+    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Since last time"), h("span", { class: "v" }, lastRated ? improving + " up · " + declining + " down" : "–"), h("span", { class: "muted", style: "font-size:.82rem" }, lastRated ? "in your last " + CYCLES[lastRated.cycle].adj + " check-in" : "From yearly and quarterly check-ins")),
     h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Goals going forward"), h("span", { class: "v mono" }, String(openGoals)), h("span", { class: "muted", style: "font-size:.82rem" }, doneGoals + " completed so far")),
   ));
   out.push(renderCycles());
 
   const grid = h("section", { class: "grid", "aria-label": "Life domains" });
   for (const d of state.domains) {
-    const latest = domainHistory(d.id).at(-1);
-    const hist = latest ? domainHistory(d.id, latest.cycle) : [];
+    const isRated = x => typeof x.change === "number";
+    const latest = domainHistory(d.id).filter(isRated).at(-1);
+    const hist = latest ? domainHistory(d.id, latest.cycle).filter(isRated) : [];
     const open = d.goals.filter(g => !g.done).length;
     grid.append(h("button", { class: "card", onclick: () => { view = { name: "domain", id: d.id }; window.scrollTo(0, 0); render(); } },
       h("div", { class: "head" }, h("h3", null, d.name), sparkline(hist)),
@@ -559,7 +599,23 @@ function renderDetail(d) {
   const hp = h("section", { class: "panel" },
     h("div", { class: "titlebar" }, h("h3", null, cy.label + " check-ins"), h("span", { class: "muted", style: "font-size:.82rem" }, latest ? "Latest " + fmtDate(latest.at) + (prev ? " · previous " + fmtDate(prev.at) : "") : "")),
     tabs);
-  if (hist.length) {
+  if (cyc === "casual") {
+    if (!hist.length) {
+      app(hp, h("p", { class: "muted" }, "No casual check-ins for " + d.name + " yet."),
+        h("div", null, h("button", { class: "btn", onclick: () => startCheckin("casual") }, "Start casual check-in")));
+    } else {
+      app(hp, h("div", { class: "journal" }, [...hist].reverse().map((x, i, arr) => {
+        const older = arr[i + 1];
+        const basePrev = x.prevAt === undefined ? older?.at : x.prevAt;
+        return h("div", { class: "entry" },
+          h("div", { class: "d" }, fmtDate(x.at) + " · " + casualWhen(basePrev, x.since)),
+          x.good ? h("p", null, h("strong", null, "Went well: "), x.good) : null,
+          x.hard ? h("p", null, h("strong", null, "Hard: "), x.hard) : null,
+          typeof x.change === "number" ? h("p", { class: "muted" }, "Earlier rating: ", pill(x.change)) : null,
+          x.note ? h("p", { class: "muted" }, x.note) : null);
+      })));
+    }
+  } else if (hist.length) {
     const basePrev = latest.prevAt === undefined ? prev?.at : latest.prevAt;
     app(hp,
       h("div", { class: "rows" }, h("div", { class: "row" }, h("span", null, "Overall change since " + baselineText(cyc, basePrev, latest.since)), pill(latest.change))),
@@ -573,17 +629,29 @@ function renderDetail(d) {
 
   // goals
   const ordered = [...d.goals.filter(g => !g.done), ...d.goals.filter(g => g.done)];
-  const goalItem = g => h("li", { class: "goal" + (g.done ? " done" : "") },
-    h("input", { type: "checkbox", id: "g-" + g.id, checked: g.done, "aria-label": "Mark done", onchange: e => { g.done = e.target.checked; g.doneAt = g.done ? new Date().toISOString() : null; commit(); } }),
-    h("span", null, g.text),
-    h("button", { class: "x", "aria-label": "Remove goal", title: "Remove", onclick: () => { d.goals = d.goals.filter(x => x.id !== g.id); commit(); } }, "×"));
+  const goalItem = g => {
+    const editing = editSpanId === g.id && !g.done;
+    const chip = g.done ? null : h("button", { class: "tfbtn", title: "Set an indicative timeframe", onclick: () => { editSpanId = g.id; render(); } }, g.span ? "change" : "+ timeframe");
+    let sf = null;
+    if (editing) sf = spanFields(g.span, null, "es-" + g.id);
+    return h("li", { class: "goal" + (g.done ? " done" : "") },
+      h("input", { type: "checkbox", id: "g-" + g.id, checked: g.done, "aria-label": "Mark done", onchange: e => { g.done = e.target.checked; g.doneAt = g.done ? new Date().toISOString() : null; commit(); } }),
+      goalLabel(g, editing ? null : chip),
+      h("button", { class: "x", "aria-label": "Remove goal", title: "Remove", onclick: () => { d.goals = d.goals.filter(x => x.id !== g.id); commit(); } }, "×"),
+      editing ? h("div", { class: "span-row", style: "grid-column:1/-1" }, "Timeframe", sf.n, sf.u,
+        h("button", { class: "btn", onclick: () => { const v = sf.get(); if (v) g.span = v; else delete g.span; editSpanId = null; commit(); } }, "Save"),
+        g.span ? h("button", { class: "btn ghost", onclick: () => { delete g.span; editSpanId = null; commit(); } }, "Clear") : null,
+        h("button", { class: "btn ghost", onclick: () => { editSpanId = null; render(); } }, "Cancel")) : null);
+  };
   const gInp = h("input", { type: "text", id: "goal-" + d.id, placeholder: "Add a goal, e.g. " + lib.ideas[0] });
-  const addGoal = () => { const v = gInp.value.trim(); if (!v) return; d.goals.push({ id: uid(), text: v, done: false, createdAt: new Date().toISOString() }); commit(); setTimeout(() => $("goal-" + d.id)?.focus(), 0); };
+  const addSf = spanFields(null, null, "addspan-" + d.id);
+  const addGoal = () => { const v = gInp.value.trim(); if (!v) return; const g = { id: uid(), text: v, done: false, createdAt: new Date().toISOString() }; const sp = addSf.get(); if (sp) g.span = sp; d.goals.push(g); commit(); setTimeout(() => $("goal-" + d.id)?.focus(), 0); };
   gInp.addEventListener("keydown", e => { if (e.key === "Enter") addGoal(); });
   left.append(h("section", { class: "panel" },
     h("h3", null, "Goals going forward"),
     ordered.length ? h("ul", { class: "goals" }, ordered.map(goalItem)) : h("p", { class: "muted" }, "No goals yet. Add one below or pick from the goal ideas."),
-    h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addGoal }, "Add"))));
+    h("div", { class: "add-goal" }, h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addGoal }, "Add")),
+      h("div", { class: "span-row" }, "Timeframe (optional)", addSf.n, addSf.u))));
 
   // notes
   const notes = all.filter(x => x.note).reverse();
@@ -622,8 +690,8 @@ function renderDetail(d) {
 function startCheckin(cycle) {
   if (!state.domains.length) return;
   const entries = {};
-  state.domains.forEach(d => entries[d.id] = { change: null, note: "" });
-  checkin = { cycle: CYCLES[cycle] ? cycle : null, chosen: false, step: 0, entries, goalsToggle: {}, since: "" };
+  state.domains.forEach(d => entries[d.id] = { change: null, note: "", good: "", hard: "" });
+  checkin = { cycle: CYCLES[cycle] ? cycle : null, chosen: false, step: 0, entries, goalsToggle: {}, newGoals: {}, draft: {}, draftSpan: {}, since: "" };
   render();
 }
 function cycleLine(key) {
@@ -638,15 +706,18 @@ function renderChooser(host) {
     h("button", { class: "option", "aria-pressed": k === key ? "true" : "false", onclick: () => { checkin.cycle = k; renderSheet(); } },
       h("span", { class: "t" }, CYCLES[k].label), h("span", { class: "s" }, CYCLES[k].blurb), h("span", { class: "s" }, cycleLine(k)))));
   let basis = null;
-  if (key) {
+  if (key === "casual") {
+    const prev = lastSession("casual");
+    const inp = h("input", { type: "date", id: "since", max: todayYmd(), value: checkin.since });
+    inp.addEventListener("change", () => { checkin.since = inp.value; });
+    basis = h("div", { class: "basis" },
+      prev ? h("span", null, "You'll note what has happened since your last casual check-in on ", h("strong", null, fmtDate(prev.at)), ".")
+           : h("span", null, "This is your first casual check-in. You'll note what has happened lately, or since a date you choose."),
+      h("label", { for: "since", class: "muted", style: "font-size:.82rem" }, prev ? "Or look back further: choose a start date (optional)" : "Start date (optional)"), inp);
+  } else if (key) {
     const prev = lastSession(key);
     if (prev) {
       basis = h("div", { class: "basis" }, h("span", null, "You'll rate each area against your last " + CYCLES[key].adj + " check-in on ", h("strong", null, fmtDate(prev.at)), "."));
-    } else if (key === "casual") {
-      const inp = h("input", { type: "date", id: "since", max: todayYmd(), value: checkin.since });
-      inp.addEventListener("change", () => { checkin.since = inp.value; });
-      basis = h("div", { class: "basis" }, h("span", null, "This is your first casual check-in. You can compare with any point in time you like."),
-        h("label", { for: "since", class: "muted", style: "font-size:.82rem" }, "Compare with (optional)"), inp);
     } else {
       basis = h("div", { class: "basis" }, h("span", null, "This is your first " + CYCLES[key].adj + " check-in. You'll rate each area against ", h("strong", null, CYCLES[key].first), "."));
     }
@@ -672,7 +743,9 @@ function renderSheet() {
   const prevC = lastSession(checkin.cycle);
   const base = baselineText(checkin.cycle, prevC?.at, checkin.since);
 
-  if (step < doms.length) {
+  if (step < doms.length && checkin.cycle === "casual") {
+    casualStep(sheet, doms, step, host, casualWhen(prevC?.at, checkin.since));
+  } else if (step < doms.length) {
     const d = doms[step]; const e = checkin.entries[d.id];
     const scaleQ = (key, q) => {
       const row = h("div", { class: "scale", role: "radiogroup", "aria-label": q });
@@ -687,7 +760,7 @@ function renderSheet() {
       scaleQ("change", "Overall change since " + base),
       openGoals.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
         h("ul", { class: "goals" }, openGoals.map(g => h("li", { class: "goal" + (checkin.goalsToggle[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
-          h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), h("span", null, g.text))))) : null,
+          h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), goalLabel(g))))) : null,
       h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Notes"), note),
       h("div", { class: "nav" },
         h("div", { style: "display:flex;gap:8px" },
@@ -695,21 +768,82 @@ function renderSheet() {
           h("button", { class: "btn", onclick: () => { if (checkin.step > 0) checkin.step--; else checkin.chosen = false; renderSheet(); } }, "Back")),
         h("button", { class: "btn primary", onclick: () => { checkin.step++; renderSheet(); host.querySelector(".sheet-bg").scrollTop = 0; } }, step === doms.length - 1 ? "Review" : "Next: " + doms[step + 1].name)));
   } else {
-    const rated = doms.filter(d => checkin.entries[d.id].change !== null || checkin.entries[d.id].note.trim());
+    const casual = checkin.cycle === "casual";
     const completing = Object.values(checkin.goalsToggle).filter(Boolean).length;
+    const added = Object.values(checkin.newGoals).reduce((n, a) => n + a.length, 0);
+    const has = d => { const e = checkin.entries[d.id]; return casual ? !!(e.good.trim() || e.hard.trim()) : (e.change !== null || !!e.note.trim()); };
+    const canSave = doms.some(has) || (casual && (completing > 0 || added > 0));
+    const head = h("div", { class: "summary-row muted", style: "font-size:.75rem;text-transform:uppercase;letter-spacing:.06em" }, h("span", null, "Domain"), h("span", null, casual ? "Noted" : "Change"));
+    const rows = doms.map(d => {
+      const e = checkin.entries[d.id];
+      if (!casual) return h("div", { class: "summary-row" }, h("span", { style: "font-weight:600;min-width:0" }, d.name), pill(e.change));
+      const parts = []; const ng = (checkin.newGoals[d.id] || []).length;
+      if (e.good.trim()) parts.push("went well"); if (e.hard.trim()) parts.push("hard"); if (ng) parts.push(ng + " new goal" + (ng === 1 ? "" : "s"));
+      return h("div", { class: "summary-row" }, h("span", { style: "font-weight:600;min-width:0" }, d.name), h("span", { class: "muted", style: "font-size:.82rem" }, parts.length ? parts.join(" · ") : "Nothing noted"));
+    });
     app(sheet, h("div", null, h("span", { class: "eyebrow" }, "Review · " + CYCLES[checkin.cycle].label + " check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, "Your check-in")),
-      h("div", null,
-        h("div", { class: "summary-row muted", style: "font-size:.75rem;text-transform:uppercase;letter-spacing:.06em" }, h("span", null, "Domain"), h("span", null, "Change")),
-        doms.map(d => { const e = checkin.entries[d.id]; return h("div", { class: "summary-row" }, h("span", { style: "font-weight:600;min-width:0" }, d.name), pill(e.change)); })),
+      h("div", null, head, rows),
       completing ? h("p", null, completing + " goal" + (completing === 1 ? "" : "s") + " will be marked complete.") : null,
-      !rated.length ? h("p", { class: "muted" }, "Nothing rated yet. Go back and rate at least one domain to save.") : null,
+      added ? h("p", null, added + " new goal" + (added === 1 ? "" : "s") + " will be added.") : null,
+      !canSave ? h("p", { class: "muted" }, casual ? "Nothing noted yet. Go back and add a note, tick a goal or add a new goal to save." : "Nothing rated yet. Go back and rate at least one domain to save.") : null,
       h("div", { class: "nav" },
         h("button", { class: "btn", onclick: () => { checkin.step--; renderSheet(); } }, "Back"),
-        h("button", { class: "btn primary", disabled: !rated.length, onclick: saveCheckin }, "Save check-in")));
+        h("button", { class: "btn primary", disabled: !canSave, onclick: saveCheckin }, "Save check-in")));
   }
   host.replaceChildren(h("div", { class: "sheet-bg", onclick: ev => { if (ev.target === ev.currentTarget) { checkin = null; render(); } } }, sheet));
 }
+function casualStep(sheet, doms, step, host, when) {
+  const d = doms[step]; const e = checkin.entries[d.id];
+  const ta = (key, label, ph) => {
+    const t = h("textarea", { id: key + "-" + d.id, placeholder: ph });
+    t.value = e[key]; t.addEventListener("input", () => e[key] = t.value);
+    return h("div", { class: "q" }, h("label", { for: key + "-" + d.id, style: "font-weight:600" }, label), t);
+  };
+  const openGoals = d.goals.filter(g => !g.done);
+  const pending = checkin.newGoals[d.id] || (checkin.newGoals[d.id] = []);
+  const gInp = h("input", { type: "text", id: "ng-" + d.id, placeholder: "New goal, e.g. " + libraryFor(d.name).ideas[0] });
+  gInp.value = checkin.draft[d.id] || "";
+  gInp.addEventListener("input", () => { checkin.draft[d.id] = gInp.value; });
+  const flush = () => { const v = (checkin.draft[d.id] || "").trim(); if (v) pending.push({ text: v, span: checkin.draftSpan[d.id] || null }); checkin.draft[d.id] = ""; checkin.draftSpan[d.id] = null; };
+  const sf = spanFields(checkin.draftSpan[d.id], sp => { checkin.draftSpan[d.id] = sp; }, "ngs-" + d.id);
+  const addNew = () => { flush(); renderSheet(); setTimeout(() => $("ng-" + d.id)?.focus(), 0); };
+  gInp.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); addNew(); } });
+  const go = fn => () => { flush(); fn(); renderSheet(); host.querySelector(".sheet-bg").scrollTop = 0; };
+  app(sheet,
+    h("div", null, h("span", { class: "eyebrow" }, "Domain " + (step + 1) + " of " + doms.length + " · Casual check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, d.name)),
+    ta("good", "What has gone well " + when + "?", "Wins, good moments, things you're grateful for (optional)"),
+    ta("hard", "What has been hard " + when + "?", "Setbacks, worries, things that didn't go to plan (optional)"),
+    openGoals.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
+      h("ul", { class: "goals" }, openGoals.map(g => h("li", { class: "goal" + (checkin.goalsToggle[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
+        h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { flush(); checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), goalLabel(g))))) : null,
+    h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "New goals"),
+      pending.length ? h("ul", { class: "goals" }, pending.map((t, i) => h("li", { class: "goal", style: "grid-template-columns:1fr auto" }, goalLabel(t),
+        h("button", { class: "x", "aria-label": "Remove new goal", onclick: () => { pending.splice(i, 1); renderSheet(); } }, "×")))) : null,
+      h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addNew }, "Add")),
+      h("div", { class: "span-row" }, "Timeframe (optional)", sf.n, sf.u)),
+    h("div", { class: "nav" },
+      h("div", { style: "display:flex;gap:8px" },
+        h("button", { class: "btn ghost", onclick: () => { checkin = null; render(); } }, "Cancel"),
+        h("button", { class: "btn", onclick: go(() => { if (checkin.step > 0) checkin.step--; else checkin.chosen = false; }) }, "Back")),
+      h("button", { class: "btn primary", onclick: go(() => { checkin.step++; }) }, step === doms.length - 1 ? "Review" : "Next: " + doms[step + 1].name)));
+}
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+function casualMessage(entries, completedGoals, addedGoals) {
+  const vals = Object.values(entries);
+  const good = vals.filter(e => e.good).length, hard = vals.filter(e => e.hard).length;
+  const T = good && hard ? [["Thanks for taking stock", "You made room for both the good and the hard. That gives you a fuller picture."]]
+    : hard ? [["Noted", "It helps to name what has been hard. Be kind to yourself."], ["Thanks for writing it down", "Hard stretches feel lighter once they're out of your head."]]
+    : good ? [["Good to see", "Noticing what has gone well makes it easier to keep doing it."], ["Nice to look back on", "Those are worth remembering."]]
+    : [["Check-in saved", "Thanks for taking the time to reflect."]];
+  const [title, body] = pick(T);
+  const extra = [];
+  if (completedGoals) extra.push("You completed " + completedGoals + " goal" + (completedGoals === 1 ? "" : "s") + " this time.");
+  if (addedGoals) extra.push("You added " + addedGoals + " new goal" + (addedGoals === 1 ? "" : "s") + ".");
+  const counts = [];
+  if (good) counts.push("Went well: " + good + " area" + (good === 1 ? "" : "s"));
+  if (hard) counts.push("Hard: " + hard + " area" + (hard === 1 ? "" : "s"));
+  return { tone: "neutral", title, body, extra, counts };
+}
 function checkinMessage(entries, completedGoals) {
   const vals = Object.entries(entries);
   const named = vals.map(([id, e]) => ({ name: state.domains.find(d => d.id === id)?.name || "", ...e }));
@@ -836,17 +970,19 @@ function renderResult(host) {
 }
 function saveCheckin() {
   const now = new Date().toISOString(); const entries = {};
+  const cycle = checkin.cycle; const casual = cycle === "casual";
   for (const [id, e] of Object.entries(checkin.entries)) {
-    if (e.change === null && !e.note.trim()) continue;
-    entries[id] = { change: e.change, note: e.note.trim() };
+    if (casual) { const good = e.good.trim(), hard = e.hard.trim(); if (good || hard) entries[id] = { good, hard }; }
+    else { if (e.change === null && !e.note.trim()) continue; entries[id] = { change: e.change, note: e.note.trim() }; }
   }
-  const cycle = checkin.cycle;
   const prev = lastSession(cycle);
-  const since = cycle === "casual" && !prev && checkin.since && checkin.since <= todayYmd() ? checkin.since : null;
+  const since = casual && checkin.since && checkin.since <= todayYmd() ? checkin.since : null;
   state.sessions.push({ id: uid(), at: now, cycle, since, prevAt: prev ? prev.at : null, entries });
   const completed = Object.values(checkin.goalsToggle).filter(Boolean).length;
   state.domains.forEach(d => d.goals.forEach(g => { if (checkin.goalsToggle[g.id]) { g.done = true; g.doneAt = now; } }));
-  checkin = { done: true, cycle, at: now, result: checkinMessage(entries, completed) };
+  let added = 0;
+  if (casual) state.domains.forEach(d => (checkin.newGoals[d.id] || []).forEach(t => { const g = { id: uid(), text: t.text, done: false, createdAt: now }; if (t.span) g.span = t.span; d.goals.push(g); added++; }));
+  checkin = { done: true, cycle, at: now, result: casual ? casualMessage(entries, completed, added) : checkinMessage(entries, completed) };
   commit();
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && checkin) { checkin = null; render(); } });
