@@ -94,6 +94,7 @@ button.card:hover { border-color: var(--accent); }
 .rows { display: flex; flex-direction: column; gap: 8px; }
 .row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; font-size: 0.85rem; }
 .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 0.78rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; background: var(--surface-2); white-space: nowrap; }
+.pill .arr { font-weight: 800; letter-spacing: -1px; font-size: 0.95em; }
 .pill i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .card .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.82rem; color: var(--muted); }
 .add-card { border-style: dashed; align-items: center; justify-content: center; color: var(--muted); min-height: 180px; background: transparent; font-weight: 500; }
@@ -196,6 +197,9 @@ input[type=date] { border: 1px solid var(--line); background: var(--surface); bo
 .dash-toggle { display: flex; flex-direction: column; gap: 6px; }
 .gsec { display: flex; flex-direction: column; gap: 10px; }
 .gsec .cnt { color: var(--muted); font-weight: 400; font-size: 0.9rem; }
+.span-box { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.span-row select { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 10px; padding: 7px 10px; }
+.ongoing-mark { width: 18px; text-align: center; color: var(--accent); font-weight: 700; }
 .journal { display: flex; flex-direction: column; gap: 16px; }
 .entry { border-left: 3px solid var(--line); padding-left: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 0.92rem; }
 .entry .d { font-size: 0.78rem; color: var(--muted); }
@@ -249,6 +253,9 @@ const LIBRARY = {
   money: { match: ["finance", "money", "financial", "savings", "budget"],
     ideas: ["Build an emergency fund of three months' expenses", "Review subscriptions and cancel unused ones", "Automate a fixed transfer to savings on payday", "Check my superannuation or pension settings", "Track spending for one full month"],
     tips: ["Automate good decisions so they happen without willpower.", "Know your monthly fixed costs before setting savings targets.", "For investment or tax decisions, check with a licensed adviser."] },
+  creativity: { match: ["creativ", "music", "painting", "writing", "craft"],
+    ideas: ["Spend 20 minutes on a creative project each week", "Finish one small creative project this season", "Try a new medium or technique", "Share something I've made with someone", "Visit a gallery, gig or live performance each month"],
+    tips: ["Make time for creating before consuming.", "Choose small, finishable projects; finishing builds momentum.", "Allow rough drafts: quantity comes before quality."] },
   relationships: { match: ["friends", "friendship", "relationship", "social", "love", "community"],
     ideas: ["Message one old friend each week", "Host a dinner once a month", "Join a club, team or class", "Plan a regular date night", "Volunteer once a month"],
     tips: ["Friendships mostly grow through repeated, low-effort contact.", "Say yes to invitations more often than feels natural.", "Make the plan specific: a day, a time, a place."] },
@@ -269,10 +276,10 @@ function libraryFor(name) {
   for (const k in LIBRARY) if (LIBRARY[k].match.some(m => n.includes(m))) return LIBRARY[k];
   return GENERIC;
 }
-const TEMPLATES = ["Health", "Family", "Career", "Finances", "Friendships", "Personal growth", "Fun & hobbies", "Home"];
+const TEMPLATES = ["Health", "Family", "Career", "Finances", "Relationships", "Creativity", "Personal growth", "Fun & hobbies", "Home"];
 
 // ---------- state ----------
-let state = { domains: [], sessions: [] };
+let state = { domains: [], sessions: [], settings: {} };
 let view = { name: "dash" };
 let checkin = null;
 let ref = null, mode = "loading", writing = false, dirty = false, loaded = false;
@@ -315,17 +322,64 @@ function spanFields(init, onChange, idp) {
   n.addEventListener("input", fire); u.addEventListener("change", fire);
   return { n, u, get };
 }
+const FREQS = { daily: "every day", few: "a few times a week", weekly: "every week", monthly: "every month" };
+const FREQ_ORDER = ["daily", "few", "weekly", "monthly"];
+const ongoingCount = d => d.goals.filter(g => !g.done && g.kind === "ongoing").length;
+function keptRecord(id) {
+  const asked = state.sessions.filter(s => s.habits && Array.isArray(s.habits.asked) && s.habits.asked.includes(id)).sort((a, b) => a.at.localeCompare(b.at)).slice(-4);
+  if (!asked.length) return "";
+  const k = asked.filter(s => (s.habits.kept || []).includes(id)).length;
+  return "kept up in " + k + " of " + asked.length + " check-in" + (asked.length === 1 ? "" : "s");
+}
+function goalMeta(g) {
+  if (g.done) return g.habit ? "became a habit" : "";
+  if (g.kind === "ongoing") return ["ongoing", FREQS[g.freq], keptRecord(g.id)].filter(Boolean).join(" · ");
+  return spanLabel(g.span);
+}
 function goalLabel(g, extra) {
-  const t = spanLabel(g.span);
+  const t = goalMeta(g);
   return h("span", null, g.text, t ? h("span", { class: "tf" }, "· " + t) : null, extra);
+}
+// type (one-off / ongoing) + timeframe or how-often fields; get() -> { kind, span, freq }
+function goalTypeFields(init, onChange, idp) {
+  const kind = h("select", { id: idp + "-k", "aria-label": "Goal type" }, h("option", { value: "oneoff" }, "One-off goal"), h("option", { value: "ongoing" }, "Ongoing habit"));
+  kind.value = init && init.kind === "ongoing" ? "ongoing" : "oneoff";
+  const sf = spanFields(init && init.span, () => fire(), idp + "-sp");
+  const freq = h("select", { id: idp + "-f", "aria-label": "How often" }, h("option", { value: "" }, "How often? (optional)"), FREQ_ORDER.map(k => h("option", { value: k }, FREQS[k])));
+  freq.value = init && FREQS[init.freq] ? init.freq : "";
+  const spanBox = h("span", { class: "span-box" }, "Timeframe (optional)", sf.n, sf.u);
+  const freqBox = h("span", { class: "span-box" }, freq);
+  const sync = () => { const on = kind.value === "ongoing"; spanBox.style.display = on ? "none" : ""; freqBox.style.display = on ? "" : "none"; };
+  const get = () => kind.value === "ongoing" ? { kind: "ongoing", span: null, freq: freq.value || null } : { kind: "oneoff", span: sf.get(), freq: null };
+  const fire = () => { if (onChange) onChange(get()); };
+  kind.addEventListener("change", () => { sync(); fire(); }); freq.addEventListener("change", fire);
+  sync();
+  return { row: h("div", { class: "span-row" }, kind, spanBox, freqBox), get };
+}
+function applyMeta(g, m) {
+  delete g.span; delete g.freq; delete g.kind;
+  if (m && m.kind === "ongoing") { g.kind = "ongoing"; if (m.freq) g.freq = m.freq; }
+  else if (m && m.span) g.span = m.span;
+}
+function checkinGoalBlocks(d, flush) {
+  const oneoffs = d.goals.filter(g => !g.done && g.kind !== "ongoing");
+  const habits = d.goals.filter(g => !g.done && g.kind === "ongoing");
+  const row = (g, map, idp) => h("li", { class: "goal" + (map[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
+    h("input", { type: "checkbox", id: idp + g.id, checked: !!map[g.id], onchange: ev => { if (flush) flush(); map[g.id] = ev.target.checked; renderSheet(); } }), goalLabel(g));
+  return [
+    oneoffs.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
+      h("ul", { class: "goals" }, oneoffs.map(g => row(g, checkin.goalsToggle, "cg-")))) : null,
+    habits.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Ongoing habits"), h("span", { class: "muted", style: "font-size:.85rem" }, "Did you keep these up since last time? They stay on your list."),
+      h("ul", { class: "goals" }, habits.map(g => row(g, checkin.keptToggle, "kg-")))) : null,
+  ];
 }
 let editSpanId = null;
 
 function normalize(d) {
   const s = { domains: Array.isArray(d?.domains) ? d.domains : [], sessions: Array.isArray(d?.sessions) ? d.sessions : [] };
-  s.domains.forEach(x => { x.goals = Array.isArray(x.goals) ? x.goals : []; x.links = Array.isArray(x.links) ? x.links : []; x.goals.forEach(g => { const sp = cleanSpan(g.span); if (sp) g.span = sp; else delete g.span; }); });
+  s.domains.forEach(x => { x.goals = Array.isArray(x.goals) ? x.goals : []; x.links = Array.isArray(x.links) ? x.links : []; x.goals.forEach(g => { if (g.kind === "ongoing") { delete g.span; if (!FREQS[g.freq]) delete g.freq; } else { delete g.kind; delete g.freq; const sp = cleanSpan(g.span); if (sp) g.span = sp; else delete g.span; } if (!g.done) delete g.habit; }); });
   s.settings = d && d.settings && typeof d.settings === "object" ? d.settings : {};
-  s.sessions.forEach(x => { if (!CYCLES[x.cycle]) x.cycle = "casual"; });
+  s.sessions.forEach(x => { if (!CYCLES[x.cycle]) x.cycle = "casual"; if (x.habits) { if (!Array.isArray(x.habits.asked)) delete x.habits; else if (!Array.isArray(x.habits.kept)) x.habits.kept = []; } });
   return s;
 }
 
@@ -420,7 +474,7 @@ function ago(iso) {
 function pill(v) {
   const s = scaleOf(v);
   if (!s) return h("span", { class: "pill muted" }, "Not rated");
-  return h("span", { class: "pill" }, h("i", { style: "background:" + s.c }), s.label);
+  return h("span", { class: "pill" }, h("b", { class: "arr", style: "color:" + s.c, "aria-hidden": "true" }, { "-2": "↓↓", "-1": "↓", "0": "→", "1": "↑", "2": "↑↑" }[v]), s.label);
 }
 function addDomain(name) {
   name = name.trim(); if (!name) return;
@@ -443,19 +497,22 @@ function renderGoalsPage() {
   const all = [];
   state.domains.forEach(d => d.goals.forEach(g => all.push({ g, d, days: spanDays(g.span) })));
   const open = all.filter(x => !x.g.done), done = all.filter(x => x.g.done);
+  const oneOff = open.filter(x => x.g.kind !== "ongoing"), habits = open.filter(x => x.g.kind === "ongoing");
+  const fIdx = x => { const i = FREQ_ORDER.indexOf(x.g.freq); return i < 0 ? 99 : i; };
   const byUrgency = (a, b) => a.days - b.days || a.d.name.localeCompare(b.d.name) || a.g.text.localeCompare(b.g.text);
   const row = x => h("li", { class: "goal" + (x.g.done ? " done" : "") },
-    h("input", { type: "checkbox", id: "ag-" + x.g.id, checked: x.g.done, "aria-label": "Mark done", onchange: e => { x.g.done = e.target.checked; x.g.doneAt = x.g.done ? new Date().toISOString() : null; commit(); } }),
+    (x.g.kind === "ongoing" && !x.g.done) ? h("span", { class: "ongoing-mark", title: "Ongoing habit", "aria-label": "Ongoing habit" }, "↻") : h("input", { type: "checkbox", id: "ag-" + x.g.id, checked: x.g.done, "aria-label": "Mark done", onchange: e => { x.g.done = e.target.checked; x.g.doneAt = x.g.done ? new Date().toISOString() : null; if (!x.g.done) delete x.g.habit; commit(); } }),
     goalLabel(x.g, h("button", { class: "tfbtn", title: "Open " + x.d.name, onclick: () => { view = { name: "domain", id: x.d.id }; window.scrollTo(0, 0); render(); } }, x.d.name)));
   const section = (label, items) => h("section", { class: "panel gsec" }, h("h3", null, label, " ", h("span", { class: "cnt" }, "(" + items.length + ")")), h("ul", { class: "goals" }, items.map(row)));
-  const out = [h("div", null, h("span", { class: "eyebrow" }, "Goals going forward"), h("h2", { style: "font-size:1.6rem" }, "All goals"), h("p", { class: "muted" }, "Organised by timeframe, shortest first. Set a timeframe on any goal from its life domain page."))];
+  const out = [h("div", null, h("span", { class: "eyebrow" }, "Goals going forward"), h("h2", { style: "font-size:1.6rem" }, "All goals"), h("p", { class: "muted" }, "Organised by timeframe, shortest first, then your ongoing habits. Set a timeframe or make a goal a habit from its life domain page."))];
   let prev = 0;
   for (const b of GOAL_BUCKETS) {
-    const items = open.filter(x => x.days !== Infinity && x.days > prev && x.days <= b.max).sort(byUrgency);
+    const items = oneOff.filter(x => x.days !== Infinity && x.days > prev && x.days <= b.max).sort(byUrgency);
     prev = b.max;
     if (items.length) out.push(section(b.label, items));
   }
-  const none = open.filter(x => x.days === Infinity).sort(byUrgency);
+  const none = oneOff.filter(x => x.days === Infinity).sort(byUrgency);
+  if (habits.length) out.push(section("Ongoing habits", habits.sort((a, b) => fIdx(a) - fIdx(b) || a.d.name.localeCompare(b.d.name) || a.g.text.localeCompare(b.g.text))));
   if (none.length) out.push(section("No timeframe set", none));
   if (done.length) out.push(section("Completed", done.sort((a, b) => (b.g.doneAt || "").localeCompare(a.g.doneAt || ""))));
   if (!all.length) out.push(h("p", { class: "muted" }, "No goals yet. Add goals from any life domain page."));
@@ -506,11 +563,11 @@ function renderDash() {
     return out;
   }
 
-  const dashCyc = state.settings.dashCycle === "quarterly" ? "quarterly" : "yearly";
+  const dashCyc = (state.settings || {}).dashCycle === "quarterly" ? "quarterly" : "yearly";
   const openCount = state.domains.reduce((n, d) => n + d.goals.filter(g => !g.done).length, 0);
   out.push(h("section", { class: "dash-bar" },
     h("div", { class: "dash-toggle" }, h("span", { class: "eyebrow" }, "Progress view"),
-      h("div", { class: "chips" }, ["yearly", "quarterly"].map(k => h("button", { class: "chip" + (k === dashCyc ? " on" : ""), "aria-pressed": k === dashCyc ? "true" : "false", onclick: () => { state.settings.dashCycle = k; commit(); } }, CYCLES[k].label)))),
+      h("div", { class: "chips" }, ["yearly", "quarterly"].map(k => h("button", { class: "chip" + (k === dashCyc ? " on" : ""), "aria-pressed": k === dashCyc ? "true" : "false", onclick: () => { state.settings = state.settings || {}; state.settings.dashCycle = k; commit(); } }, CYCLES[k].label)))),
     h("button", { class: "btn", id: "goalsLink", onclick: () => { view = { name: "goals" }; window.scrollTo(0, 0); render(); } }, "All goals (" + openCount + ") →")));
 
   const grid = h("section", { class: "grid", "aria-label": "Life domains" });
@@ -524,7 +581,7 @@ function renderDash() {
       h("div", { class: "rows" },
         h("div", { class: "row" }, h("span", { class: "muted" }, "Overall change"), pill(latest?.change)),
         h("span", { class: "muted", style: "font-size:.78rem" }, latest ? CYCLES[latest.cycle].label + " check-in · " + fmtShort(latest.at) : "No " + dashCyc + " check-in yet")),
-      h("div", { class: "foot" }, h("span", null, open + " goal" + (open === 1 ? "" : "s") + " going forward"), h("span", null, "Open →"))
+      h("div", { class: "foot" }, h("span", null, open + " goal" + (open === 1 ? "" : "s") + " going forward" + (ongoingCount(d) ? " (" + ongoingCount(d) + " ongoing)" : "")), h("span", null, "Open →"))
     ));
   }
   // add domain card
@@ -662,28 +719,30 @@ function renderDetail(d) {
   // goals
   const ordered = [...d.goals.filter(g => !g.done), ...d.goals.filter(g => g.done)];
   const goalItem = g => {
+    const ongoingOpen = g.kind === "ongoing" && !g.done;
     const editing = editSpanId === g.id && !g.done;
-    const chip = g.done ? null : h("button", { class: "tfbtn", title: "Set an indicative timeframe", onclick: () => { editSpanId = g.id; render(); } }, g.span ? "change" : "+ timeframe");
-    let sf = null;
-    if (editing) sf = spanFields(g.span, null, "es-" + g.id);
+    const chip = g.done ? null : h("button", { class: "tfbtn", title: ongoingOpen ? "Change how often" : "Set a timeframe or make it an ongoing habit", onclick: () => { editSpanId = g.id; render(); } }, ongoingOpen ? "edit" : (g.span ? "change" : "+ timeframe / habit"));
+    const grad = ongoingOpen ? h("button", { class: "tfbtn", title: "Move to completed as an established habit", onclick: () => { g.done = true; g.doneAt = new Date().toISOString(); g.habit = true; commit(); toast("Habit formed. Well done."); } }, "✓ It's a habit now") : null;
+    const tf = editing ? goalTypeFields(g, null, "es-" + g.id) : null;
     return h("li", { class: "goal" + (g.done ? " done" : "") },
-      h("input", { type: "checkbox", id: "g-" + g.id, checked: g.done, "aria-label": "Mark done", onchange: e => { g.done = e.target.checked; g.doneAt = g.done ? new Date().toISOString() : null; commit(); } }),
-      goalLabel(g, editing ? null : chip),
+      ongoingOpen ? h("span", { class: "ongoing-mark", title: "Ongoing habit", "aria-label": "Ongoing habit" }, "↻")
+        : h("input", { type: "checkbox", id: "g-" + g.id, checked: g.done, "aria-label": "Mark done", onchange: e => { g.done = e.target.checked; g.doneAt = g.done ? new Date().toISOString() : null; if (!g.done) delete g.habit; commit(); } }),
+      goalLabel(g, editing ? null : h("span", null, chip, grad)),
       h("button", { class: "x", "aria-label": "Remove goal", title: "Remove", onclick: () => { d.goals = d.goals.filter(x => x.id !== g.id); commit(); } }, "×"),
-      editing ? h("div", { class: "span-row", style: "grid-column:1/-1" }, "Timeframe", sf.n, sf.u,
-        h("button", { class: "btn", onclick: () => { const v = sf.get(); if (v) g.span = v; else delete g.span; editSpanId = null; commit(); } }, "Save"),
-        g.span ? h("button", { class: "btn ghost", onclick: () => { delete g.span; editSpanId = null; commit(); } }, "Clear") : null,
+      editing ? h("div", { class: "span-row", style: "grid-column:1/-1" }, tf.row,
+        h("button", { class: "btn", onclick: () => { applyMeta(g, tf.get()); editSpanId = null; commit(); } }, "Save"),
+        (g.span || g.freq) ? h("button", { class: "btn ghost", onclick: () => { delete g.span; delete g.freq; editSpanId = null; commit(); } }, "Clear") : null,
         h("button", { class: "btn ghost", onclick: () => { editSpanId = null; render(); } }, "Cancel")) : null);
   };
   const gInp = h("input", { type: "text", id: "goal-" + d.id, placeholder: "Add a goal, e.g. " + lib.ideas[0] });
-  const addSf = spanFields(null, null, "addspan-" + d.id);
-  const addGoal = () => { const v = gInp.value.trim(); if (!v) return; const g = { id: uid(), text: v, done: false, createdAt: new Date().toISOString() }; const sp = addSf.get(); if (sp) g.span = sp; d.goals.push(g); commit(); setTimeout(() => $("goal-" + d.id)?.focus(), 0); };
+  const addTf = goalTypeFields(null, null, "addgoal-" + d.id);
+  const addGoal = () => { const v = gInp.value.trim(); if (!v) return; const g = { id: uid(), text: v, done: false, createdAt: new Date().toISOString() }; applyMeta(g, addTf.get()); d.goals.push(g); commit(); setTimeout(() => $("goal-" + d.id)?.focus(), 0); };
   gInp.addEventListener("keydown", e => { if (e.key === "Enter") addGoal(); });
   left.append(h("section", { class: "panel" },
     h("h3", null, "Goals going forward"),
     ordered.length ? h("ul", { class: "goals" }, ordered.map(goalItem)) : h("p", { class: "muted" }, "No goals yet. Add one below or pick from the goal ideas."),
     h("div", { class: "add-goal" }, h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addGoal }, "Add")),
-      h("div", { class: "span-row" }, "Timeframe (optional)", addSf.n, addSf.u))));
+      addTf.row)));
 
   // notes
   const notes = all.filter(x => x.note).reverse();
@@ -723,7 +782,7 @@ function startCheckin(cycle) {
   if (!state.domains.length) return;
   const entries = {};
   state.domains.forEach(d => entries[d.id] = { change: null, note: "", good: "", hard: "" });
-  checkin = { cycle: CYCLES[cycle] ? cycle : null, chosen: false, step: 0, entries, goalsToggle: {}, newGoals: {}, draft: {}, draftSpan: {}, since: "" };
+  checkin = { cycle: CYCLES[cycle] ? cycle : null, chosen: false, step: 0, entries, goalsToggle: {}, newGoals: {}, draft: {}, draftMeta: {}, keptToggle: {}, since: "" };
   render();
 }
 function cycleLine(key) {
@@ -790,9 +849,7 @@ function renderSheet() {
     app(sheet, 
       h("div", null, h("span", { class: "eyebrow" }, "Domain " + (step + 1) + " of " + doms.length + " · " + CYCLES[checkin.cycle].label + " check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, d.name)),
       scaleQ("change", "Overall change since " + base),
-      openGoals.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
-        h("ul", { class: "goals" }, openGoals.map(g => h("li", { class: "goal" + (checkin.goalsToggle[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
-          h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), goalLabel(g))))) : null,
+      checkinGoalBlocks(d, null),
       h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Notes"), note),
       h("div", { class: "nav" },
         h("div", { style: "display:flex;gap:8px" },
@@ -802,9 +859,10 @@ function renderSheet() {
   } else {
     const casual = checkin.cycle === "casual";
     const completing = Object.values(checkin.goalsToggle).filter(Boolean).length;
+    const kept = Object.values(checkin.keptToggle).filter(Boolean).length;
     const added = Object.values(checkin.newGoals).reduce((n, a) => n + a.length, 0);
     const has = d => { const e = checkin.entries[d.id]; return casual ? !!(e.good.trim() || e.hard.trim()) : (e.change !== null || !!e.note.trim()); };
-    const canSave = doms.some(has) || (casual && (completing > 0 || added > 0));
+    const canSave = doms.some(has) || (casual && (completing > 0 || added > 0 || kept > 0));
     const head = h("div", { class: "summary-row muted", style: "font-size:.75rem;text-transform:uppercase;letter-spacing:.06em" }, h("span", null, "Domain"), h("span", null, casual ? "Noted" : "Change"));
     const rows = doms.map(d => {
       const e = checkin.entries[d.id];
@@ -816,6 +874,7 @@ function renderSheet() {
     app(sheet, h("div", null, h("span", { class: "eyebrow" }, "Review · " + CYCLES[checkin.cycle].label + " check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, "Your check-in")),
       h("div", null, head, rows),
       completing ? h("p", null, completing + " goal" + (completing === 1 ? "" : "s") + " will be marked complete.") : null,
+      kept ? h("p", null, kept + " ongoing habit" + (kept === 1 ? "" : "s") + " kept up.") : null,
       added ? h("p", null, added + " new goal" + (added === 1 ? "" : "s") + " will be added.") : null,
       !canSave ? h("p", { class: "muted" }, casual ? "Nothing noted yet. Go back and add a note, tick a goal or add a new goal to save." : "Nothing rated yet. Go back and rate at least one domain to save.") : null,
       h("div", { class: "nav" },
@@ -836,8 +895,8 @@ function casualStep(sheet, doms, step, host, when) {
   const gInp = h("input", { type: "text", id: "ng-" + d.id, placeholder: "New goal, e.g. " + libraryFor(d.name).ideas[0] });
   gInp.value = checkin.draft[d.id] || "";
   gInp.addEventListener("input", () => { checkin.draft[d.id] = gInp.value; });
-  const flush = () => { const v = (checkin.draft[d.id] || "").trim(); if (v) pending.push({ text: v, span: checkin.draftSpan[d.id] || null }); checkin.draft[d.id] = ""; checkin.draftSpan[d.id] = null; };
-  const sf = spanFields(checkin.draftSpan[d.id], sp => { checkin.draftSpan[d.id] = sp; }, "ngs-" + d.id);
+  const flush = () => { const v = (checkin.draft[d.id] || "").trim(); if (v) { const m = checkin.draftMeta[d.id] || {}; pending.push({ text: v, kind: m.kind, span: m.span || null, freq: m.freq || null }); } checkin.draft[d.id] = ""; checkin.draftMeta[d.id] = null; };
+  const tf = goalTypeFields(checkin.draftMeta[d.id], m => { checkin.draftMeta[d.id] = m; }, "ngt-" + d.id);
   const addNew = () => { flush(); renderSheet(); setTimeout(() => $("ng-" + d.id)?.focus(), 0); };
   gInp.addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); addNew(); } });
   const go = fn => () => { flush(); fn(); renderSheet(); host.querySelector(".sheet-bg").scrollTop = 0; };
@@ -845,14 +904,12 @@ function casualStep(sheet, doms, step, host, when) {
     h("div", null, h("span", { class: "eyebrow" }, "Domain " + (step + 1) + " of " + doms.length + " · Casual check-in"), h("h2", { style: "font-size:1.6rem;margin-top:4px" }, d.name)),
     ta("good", "What has gone well " + when + "?", "Wins, good moments, things you're grateful for (optional)"),
     ta("hard", "What has been hard " + when + "?", "Setbacks, worries, things that didn't go to plan (optional)"),
-    openGoals.length ? h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "Goals going forward"), h("span", { class: "muted", style: "font-size:.85rem" }, "Tick any you've completed."),
-      h("ul", { class: "goals" }, openGoals.map(g => h("li", { class: "goal" + (checkin.goalsToggle[g.id] ? " done" : ""), style: "grid-template-columns:auto 1fr" },
-        h("input", { type: "checkbox", id: "cg-" + g.id, checked: !!checkin.goalsToggle[g.id], onchange: ev => { flush(); checkin.goalsToggle[g.id] = ev.target.checked; renderSheet(); } }), goalLabel(g))))) : null,
+    checkinGoalBlocks(d, flush),
     h("div", { class: "q" }, h("span", { style: "font-weight:600" }, "New goals"),
       pending.length ? h("ul", { class: "goals" }, pending.map((t, i) => h("li", { class: "goal", style: "grid-template-columns:1fr auto" }, goalLabel(t),
         h("button", { class: "x", "aria-label": "Remove new goal", onclick: () => { pending.splice(i, 1); renderSheet(); } }, "×")))) : null,
       h("div", { class: "inline-add" }, gInp, h("button", { class: "btn", onclick: addNew }, "Add")),
-      h("div", { class: "span-row" }, "Timeframe (optional)", sf.n, sf.u)),
+      tf.row),
     h("div", { class: "nav" },
       h("div", { style: "display:flex;gap:8px" },
         h("button", { class: "btn ghost", onclick: () => { checkin = null; render(); } }, "Cancel"),
@@ -860,7 +917,7 @@ function casualStep(sheet, doms, step, host, when) {
       h("button", { class: "btn primary", onclick: go(() => { checkin.step++; }) }, step === doms.length - 1 ? "Review" : "Next: " + doms[step + 1].name)));
 }
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
-function casualMessage(entries, completedGoals, addedGoals) {
+function casualMessage(entries, completedGoals, addedGoals, keptGoals) {
   const vals = Object.values(entries);
   const good = vals.filter(e => e.good).length, hard = vals.filter(e => e.hard).length;
   const T = good && hard ? [["Thanks for taking stock", "You made room for both the good and the hard. That gives you a fuller picture."]]
@@ -870,6 +927,7 @@ function casualMessage(entries, completedGoals, addedGoals) {
   const [title, body] = pick(T);
   const extra = [];
   if (completedGoals) extra.push("You completed " + completedGoals + " goal" + (completedGoals === 1 ? "" : "s") + " this time.");
+  if (keptGoals) extra.push("You kept up " + keptGoals + " ongoing habit" + (keptGoals === 1 ? "" : "s") + ".");
   if (addedGoals) extra.push("You added " + addedGoals + " new goal" + (addedGoals === 1 ? "" : "s") + ".");
   const counts = [];
   if (good) counts.push("Went well: " + good + " area" + (good === 1 ? "" : "s"));
@@ -1009,12 +1067,16 @@ function saveCheckin() {
   }
   const prev = lastSession(cycle);
   const since = casual && checkin.since && checkin.since <= todayYmd() ? checkin.since : null;
-  state.sessions.push({ id: uid(), at: now, cycle, since, prevAt: prev ? prev.at : null, entries });
+  const askedIds = state.domains.flatMap(d => d.goals.filter(g => !g.done && g.kind === "ongoing").map(g => g.id));
+  const sess = { id: uid(), at: now, cycle, since, prevAt: prev ? prev.at : null, entries };
+  if (askedIds.length) sess.habits = { asked: askedIds, kept: askedIds.filter(id => checkin.keptToggle[id]) };
+  state.sessions.push(sess);
+  const keptN = sess.habits ? sess.habits.kept.length : 0;
   const completed = Object.values(checkin.goalsToggle).filter(Boolean).length;
   state.domains.forEach(d => d.goals.forEach(g => { if (checkin.goalsToggle[g.id]) { g.done = true; g.doneAt = now; } }));
   let added = 0;
-  if (casual) state.domains.forEach(d => (checkin.newGoals[d.id] || []).forEach(t => { const g = { id: uid(), text: t.text, done: false, createdAt: now }; if (t.span) g.span = t.span; d.goals.push(g); added++; }));
-  checkin = { done: true, cycle, at: now, result: casual ? casualMessage(entries, completed, added) : checkinMessage(entries, completed) };
+  if (casual) state.domains.forEach(d => (checkin.newGoals[d.id] || []).forEach(t => { const g = { id: uid(), text: t.text, done: false, createdAt: now }; applyMeta(g, t); d.goals.push(g); added++; }));
+  checkin = { done: true, cycle, at: now, result: casual ? casualMessage(entries, completed, added, keptN) : checkinMessage(entries, completed) };
   commit();
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape" && checkin) { checkin = null; render(); } });
