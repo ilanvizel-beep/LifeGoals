@@ -192,6 +192,10 @@ input[type=date] { border: 1px solid var(--line); background: var(--surface); bo
 .span-row input[type=number], .span-row select { border: 1px solid var(--line); background: var(--surface); color: var(--fg); border-radius: 10px; padding: 7px 10px; }
 .span-row input[type=number] { width: 78px; }
 .add-goal { display: flex; flex-direction: column; gap: 8px; }
+.dash-bar { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+.dash-toggle { display: flex; flex-direction: column; gap: 6px; }
+.gsec { display: flex; flex-direction: column; gap: 10px; }
+.gsec .cnt { color: var(--muted); font-weight: 400; font-size: 0.9rem; }
 .journal { display: flex; flex-direction: column; gap: 16px; }
 .entry { border-left: 3px solid var(--line); padding-left: 12px; display: flex; flex-direction: column; gap: 4px; font-size: 0.92rem; }
 .entry .d { font-size: 0.78rem; color: var(--muted); }
@@ -426,6 +430,38 @@ function addDomain(name) {
 }
 
 // ---------- render ----------
+const SPAN_DAYS = { days: 1, weeks: 7, months: 30, years: 365 };
+const spanDays = sp => (sp && SPAN_DAYS[sp.unit] ? sp.n * SPAN_DAYS[sp.unit] : Infinity);
+const GOAL_BUCKETS = [
+  { label: "Within a month", max: 31 },
+  { label: "1 to 3 months", max: 92 },
+  { label: "3 to 6 months", max: 183 },
+  { label: "6 to 12 months", max: 366 },
+  { label: "More than a year", max: 1e9 },
+];
+function renderGoalsPage() {
+  const all = [];
+  state.domains.forEach(d => d.goals.forEach(g => all.push({ g, d, days: spanDays(g.span) })));
+  const open = all.filter(x => !x.g.done), done = all.filter(x => x.g.done);
+  const byUrgency = (a, b) => a.days - b.days || a.d.name.localeCompare(b.d.name) || a.g.text.localeCompare(b.g.text);
+  const row = x => h("li", { class: "goal" + (x.g.done ? " done" : "") },
+    h("input", { type: "checkbox", id: "ag-" + x.g.id, checked: x.g.done, "aria-label": "Mark done", onchange: e => { x.g.done = e.target.checked; x.g.doneAt = x.g.done ? new Date().toISOString() : null; commit(); } }),
+    goalLabel(x.g, h("button", { class: "tfbtn", title: "Open " + x.d.name, onclick: () => { view = { name: "domain", id: x.d.id }; window.scrollTo(0, 0); render(); } }, x.d.name)));
+  const section = (label, items) => h("section", { class: "panel gsec" }, h("h3", null, label, " ", h("span", { class: "cnt" }, "(" + items.length + ")")), h("ul", { class: "goals" }, items.map(row)));
+  const out = [h("div", null, h("span", { class: "eyebrow" }, "Goals going forward"), h("h2", { style: "font-size:1.6rem" }, "All goals"), h("p", { class: "muted" }, "Organised by timeframe, shortest first. Set a timeframe on any goal from its life domain page."))];
+  let prev = 0;
+  for (const b of GOAL_BUCKETS) {
+    const items = open.filter(x => x.days !== Infinity && x.days > prev && x.days <= b.max).sort(byUrgency);
+    prev = b.max;
+    if (items.length) out.push(section(b.label, items));
+  }
+  const none = open.filter(x => x.days === Infinity).sort(byUrgency);
+  if (none.length) out.push(section("No timeframe set", none));
+  if (done.length) out.push(section("Completed", done.sort((a, b) => (b.g.doneAt || "").localeCompare(a.g.doneAt || ""))));
+  if (!all.length) out.push(h("p", { class: "muted" }, "No goals yet. Add goals from any life domain page."));
+  return out;
+}
+
 function render() {
   renderTop();
   const main = $("main"); main.replaceChildren();
@@ -435,13 +471,14 @@ function render() {
     if (d) { main.append(renderDetail(d)); renderSheet(); return; }
     view = { name: "dash" };
   }
+  if (view.name === "goals") { main.append(...renderGoalsPage()); renderSheet(); return; }
   main.append(...renderDash());
   renderSheet();
 }
 
 function renderTop() {
   const a = $("topActions"); a.replaceChildren();
-  if (view.name === "domain") a.append(h("button", { class: "btn", onclick: () => { view = { name: "dash" }; confirmDelete = null; render(); } }, "← All domains"));
+  if (view.name === "domain" || view.name === "goals") a.append(h("button", { class: "btn", onclick: () => { view = { name: "dash" }; confirmDelete = null; render(); } }, "← All domains"));
   if (state.domains.length) a.append(h("button", { class: "btn primary", id: "startCheckin", onclick: () => startCheckin() }, "Start check-in"));
 }
 
@@ -469,30 +506,24 @@ function renderDash() {
     return out;
   }
 
-  const last = lastSession();
-  const openGoals = state.domains.reduce((n, d) => n + d.goals.filter(g => !g.done).length, 0);
-  const doneGoals = state.domains.reduce((n, d) => n + d.goals.filter(g => g.done).length, 0);
-  const lastRated = sessionsSorted().filter(x => x.cycle !== "casual" && Object.values(x.entries || {}).some(e => typeof e.change === "number")).at(-1);
-  let improving = 0, declining = 0;
-  if (lastRated) for (const k in lastRated.entries) { const c = lastRated.entries[k].change; if (c > 0) improving++; if (c < 0) declining++; }
-  out.push(h("section", { class: "strip" },
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Last check-in"), h("span", { class: "v" }, last ? ago(last.at) : "None yet"), h("span", { class: "muted", style: "font-size:.82rem" }, last ? CYCLES[last.cycle].label + " · " + state.sessions.length + " in total" : "Start with any cycle")),
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Since last time"), h("span", { class: "v" }, lastRated ? improving + " up · " + declining + " down" : "–"), h("span", { class: "muted", style: "font-size:.82rem" }, lastRated ? "in your last " + CYCLES[lastRated.cycle].adj + " check-in" : "From yearly and quarterly check-ins")),
-    h("div", { class: "stat" }, h("span", { class: "eyebrow" }, "Goals going forward"), h("span", { class: "v mono" }, String(openGoals)), h("span", { class: "muted", style: "font-size:.82rem" }, doneGoals + " completed so far")),
-  ));
-  out.push(renderCycles());
+  const dashCyc = state.settings.dashCycle === "quarterly" ? "quarterly" : "yearly";
+  const openCount = state.domains.reduce((n, d) => n + d.goals.filter(g => !g.done).length, 0);
+  out.push(h("section", { class: "dash-bar" },
+    h("div", { class: "dash-toggle" }, h("span", { class: "eyebrow" }, "Progress view"),
+      h("div", { class: "chips" }, ["yearly", "quarterly"].map(k => h("button", { class: "chip" + (k === dashCyc ? " on" : ""), "aria-pressed": k === dashCyc ? "true" : "false", onclick: () => { state.settings.dashCycle = k; commit(); } }, CYCLES[k].label)))),
+    h("button", { class: "btn", id: "goalsLink", onclick: () => { view = { name: "goals" }; window.scrollTo(0, 0); render(); } }, "All goals (" + openCount + ") →")));
 
   const grid = h("section", { class: "grid", "aria-label": "Life domains" });
   for (const d of state.domains) {
     const isRated = x => typeof x.change === "number";
-    const latest = domainHistory(d.id).filter(isRated).at(-1);
-    const hist = latest ? domainHistory(d.id, latest.cycle).filter(isRated) : [];
+    const hist = domainHistory(d.id, dashCyc).filter(isRated);
+    const latest = hist.at(-1);
     const open = d.goals.filter(g => !g.done).length;
     grid.append(h("button", { class: "card", onclick: () => { view = { name: "domain", id: d.id }; window.scrollTo(0, 0); render(); } },
       h("div", { class: "head" }, h("h3", null, d.name), sparkline(hist)),
       h("div", { class: "rows" },
         h("div", { class: "row" }, h("span", { class: "muted" }, "Overall change"), pill(latest?.change)),
-        latest ? h("span", { class: "muted", style: "font-size:.78rem" }, CYCLES[latest.cycle].label + " check-in · " + fmtShort(latest.at)) : null),
+        h("span", { class: "muted", style: "font-size:.78rem" }, latest ? CYCLES[latest.cycle].label + " check-in · " + fmtShort(latest.at) : "No " + dashCyc + " check-in yet")),
       h("div", { class: "foot" }, h("span", null, open + " goal" + (open === 1 ? "" : "s") + " going forward"), h("span", null, "Open →"))
     ));
   }
@@ -517,6 +548,7 @@ function renderDash() {
   drawAdd(false);
   grid.append(addWrap);
   out.push(grid);
+  out.push(renderCycles());
   out.push(renderBackup());
   return out;
 }

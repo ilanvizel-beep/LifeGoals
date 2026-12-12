@@ -1,6 +1,6 @@
 // LifeGoals Dashboard service worker: makes the app open offline.
 // Change VERSION whenever you upload new files, so phones pick up the update.
-const VERSION = "lifegoals-v4";
+const VERSION = "lifegoals-v5";
 const CORE = ["./", "index.html", "privacy.html", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png"];
 
